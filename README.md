@@ -56,15 +56,14 @@ Le numéro donné remplace celui de `Cargo.toml` dans les exécutables (fenêtre
 propriétés du fichier sous Windows) ; celui du dépôt ne sert qu'aux compilations locales. La
 version GitHub contient `vnc-viewer-windows-x86_64.exe`, `vnc-viewer-linux-x86_64` (à rendre
 exécutable : `chmod +x`) et leurs sommes de contrôle (`SHA256SUMS`) ; créée par la CI, elle a des
-notes tirées des commits.
-L'exécutable Linux ne demande que la glibc 2.17 (2012) : il démarre sur toutes les distributions
-actuelles, et même bien plus anciennes.
+notes tirées des commits. L'exécutable Linux ne demande que la glibc 2.17 (2012) : il démarre sur
+toutes les distributions actuelles, et même bien plus anciennes.
 
 ## Licence
 
 Au choix, [MIT](LICENSE-MIT) ou [Apache 2.0](LICENSE-APACHE), comme l'essentiel de l'écosystème
-Rust. Les polices d'egui intégrées (Hack, Ubuntu, Noto Emoji…) gardent leurs licences libres
-(OFL, Ubuntu Font Licence…).
+Rust. Les polices d'egui intégrées (Hack, Ubuntu, et quelques icônes) gardent leurs licences
+libres (MIT, Bitstream Vera, Ubuntu Font Licence).
 
 ## Utilisation
 
