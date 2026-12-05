@@ -22,6 +22,10 @@ envoyées au serveur. Un seul `.exe` autonome, sans DLL ni installation.
   [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) dans le `PATH` ; zig sert
   d'éditeur de liens pour Windows.
 
+Pour Windows, `build.rs` inscrit dans l'exécutable son icône (celle des fenêtres, dessinée par
+`src/icon.rs` à chaque taille) et sa fiche de version (*Propriétés*, *Détails* : nom, version,
+licence), compilées par `windres` de MinGW s'il est là (avec Docker), sinon par zig.
+
 Les tests comprennent des scénarios complets contre un faux serveur VNC (mot de passe VNC,
 RSA-AES 256 bits avec signature à accepter et identifiants mémorisés, Apple, mot de passe refusé,
 chiffrement exigé mais absent, ancien serveur RFB 3.3 sans sécurité, mises à jour Raw, Hextile,
@@ -48,10 +52,11 @@ téléchargeables dans les artefacts de l'exécution. Pour publier une version, 
   à la publication, les exécutables sont compilés puis ajoutés à cette version (quelques
   minutes), qui garde le titre, les notes et la case préversion choisis.
 
-Le numéro donné remplace celui de `Cargo.toml` dans les exécutables (fenêtre *À propos*) ; celui
-du dépôt ne sert qu'aux compilations locales. La version GitHub contient
-`vnc-viewer-windows-x86_64.exe`, `vnc-viewer-linux-x86_64` (à rendre exécutable : `chmod +x`) et
-leurs sommes de contrôle (`SHA256SUMS`) ; créée par la CI, elle a des notes tirées des commits.
+Le numéro donné remplace celui de `Cargo.toml` dans les exécutables (fenêtre *À propos*, et
+propriétés du fichier sous Windows) ; celui du dépôt ne sert qu'aux compilations locales. La
+version GitHub contient `vnc-viewer-windows-x86_64.exe`, `vnc-viewer-linux-x86_64` (à rendre
+exécutable : `chmod +x`) et leurs sommes de contrôle (`SHA256SUMS`) ; créée par la CI, elle a des
+notes tirées des commits.
 L'exécutable Linux ne demande que la glibc 2.17 (2012) : il démarre sur toutes les distributions
 actuelles, et même bien plus anciennes.
 

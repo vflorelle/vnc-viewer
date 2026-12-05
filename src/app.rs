@@ -19,41 +19,18 @@ const DOT_SPACE: f32 = 14.0;
 /// Fenêtre du programme : titre, nom et icône communs pour le bureau (regroupement dans la barre
 /// des tâches, autorisations).
 pub fn viewport(title: impl Into<String>) -> egui::ViewportBuilder {
-    static ICON: LazyLock<Arc<egui::IconData>> = LazyLock::new(|| Arc::new(icon()));
+    const SIZE: usize = 64;
+    static ICON: LazyLock<Arc<egui::IconData>> = LazyLock::new(|| {
+        Arc::new(egui::IconData {
+            rgba: crate::icon::rgba(SIZE),
+            width: SIZE as u32,
+            height: SIZE as u32,
+        })
+    });
     egui::ViewportBuilder::default()
         .with_title(title)
         .with_app_id(APP_NAME)
         .with_icon(ICON.clone())
-}
-
-/// Icône : un écran bleu et un pointeur blanc, dessinés ici plutôt que lus d'un fichier.
-fn icon() -> egui::IconData {
-    const SIZE: usize = 64;
-    const FRAME: [u8; 4] = [0x3a, 0x3f, 0x47, 0xff];
-    const SCREEN: [u8; 4] = [0x2f, 0x80, 0xed, 0xff];
-    const POINTER: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
-    let mut rgba = vec![0; SIZE * SIZE * 4];
-    let mut fill = |x: std::ops::Range<usize>, y: std::ops::Range<usize>, color: [u8; 4]| {
-        for row in y {
-            for col in x.clone() {
-                let i = (row * SIZE + col) * 4;
-                rgba[i..i + 4].copy_from_slice(&color);
-            }
-        }
-    };
-    fill(4..60, 8..46, FRAME);
-    fill(8..56, 12..42, SCREEN);
-    fill(28..36, 46..53, FRAME);
-    fill(18..46, 53..57, FRAME);
-    // Pointeur : triangle rectangle, pointe en haut à gauche.
-    for row in 0..18 {
-        fill(24..25 + row * 2 / 3, 17 + row..18 + row, POINTER);
-    }
-    egui::IconData {
-        rgba,
-        width: SIZE as u32,
-        height: SIZE as u32,
-    }
 }
 
 /// Entrée du carnet en cours de modification.

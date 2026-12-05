@@ -12,6 +12,7 @@ mod decode;
 mod grab;
 #[cfg(windows)]
 mod hook;
+mod icon;
 mod keys;
 mod rfb;
 #[cfg(test)]
