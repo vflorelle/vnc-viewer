@@ -27,7 +27,7 @@ jobs:
     name: Format, lint, tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-gnu
@@ -42,7 +42,7 @@ jobs:
     name: Dépendances (cargo-deny)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   build:
@@ -52,15 +52,20 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-gnu, x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
       # zig sert d'éditeur de liens, comme dans build.sh sans Docker.
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.16.0
+      # zig depuis son paquet PyPI officiel, à l'empreinte vérifiée (l'action setup-zig tourne
+      # encore sous Node.js 20).
+      - name: zig 0.16.0
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/zig.whl" https://files.pythonhosted.org/packages/3e/ed/7b79023aa27ceb5d461ecf761181e7c33c57bbc1a6256a39535d1c7083d2/ziglang-0.16.0-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64.whl
+          echo "9fcda73f62b851dd72a54b710ad40a209896db14cfb13649e62191243556342b  $RUNNER_TEMP/zig.whl" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/zig.whl" 'ziglang/*' -d "$RUNNER_TEMP/zig"
+          echo "$RUNNER_TEMP/zig/ziglang" >> "$GITHUB_PATH"
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild
@@ -91,7 +96,7 @@ jobs:
           cp target/x86_64-unknown-linux-gnu/release/vnc-viewer dist/vnc-viewer-linux-x86_64
           cp target/x86_64-pc-windows-gnu/release/vnc-viewer.exe dist/vnc-viewer-windows-x86_64.exe
           cd dist && sha256sum * > SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vnc-viewer
           path: dist/
@@ -104,7 +109,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: vnc-viewer
           path: dist

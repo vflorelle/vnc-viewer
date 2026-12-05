@@ -34,9 +34,10 @@ clavier, souris et boutons étendus) et un passage de toute l'interface sans fen
 
 `cargo deny check` (avec [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), réglé par
 `deny.toml`) vérifie les dépendances : licences compatibles, failles connues (base RustSec),
-provenance (crates.io uniquement). Une alerte est écartée, avec sa raison dans `deny.toml` :
-l'attaque « Marvin » sur `rsa` 0.9 demande des milliers de déchiffrements avec la même clé,
-alors que la clé RSA du client ne sert qu'une fois, pour une seule connexion.
+provenance (crates.io uniquement). Les crates plus maintenues ne sont signalées que parmi les
+dépendances directes. Une alerte est écartée, avec sa raison dans `deny.toml` : l'attaque
+« Marvin » sur `rsa` 0.9 demande des milliers de déchiffrements avec la même clé, alors que la
+clé RSA du client ne sert qu'une fois, pour une seule connexion.
 
 ## Intégration continue et versions
 
