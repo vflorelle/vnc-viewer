@@ -2824,6 +2824,7 @@ dependencies = [
  "wayland-protocols",
  "windows",
  "x11-dl",
+ "xkbcommon-dl",
  "zune-jpeg",
 ]
 

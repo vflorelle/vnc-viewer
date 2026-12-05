@@ -1,6 +1,8 @@
 //! Fenêtre principale : carnet d'adresses (recherche, connexion, propriétés), options, et une
 //! fenêtre par session ouverte.
 
+use std::sync::{Arc, LazyLock};
+
 use eframe::egui::{
     self, Align, Color32, Key, Layout, Modifiers, RichText, ThemePreference, ViewportCommand, ViewportId,
 };
@@ -13,6 +15,46 @@ use crate::{rfb, secret};
 pub const APP_NAME: &str = "vnc-viewer";
 /// Place de la pastille verte d'une entrée ouverte, dans le carnet.
 const DOT_SPACE: f32 = 14.0;
+
+/// Fenêtre du programme : titre, nom et icône communs pour le bureau (regroupement dans la barre
+/// des tâches, autorisations).
+pub fn viewport(title: impl Into<String>) -> egui::ViewportBuilder {
+    static ICON: LazyLock<Arc<egui::IconData>> = LazyLock::new(|| Arc::new(icon()));
+    egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_app_id(APP_NAME)
+        .with_icon(ICON.clone())
+}
+
+/// Icône : un écran bleu et un pointeur blanc, dessinés ici plutôt que lus d'un fichier.
+fn icon() -> egui::IconData {
+    const SIZE: usize = 64;
+    const FRAME: [u8; 4] = [0x3a, 0x3f, 0x47, 0xff];
+    const SCREEN: [u8; 4] = [0x2f, 0x80, 0xed, 0xff];
+    const POINTER: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
+    let mut rgba = vec![0; SIZE * SIZE * 4];
+    let mut fill = |x: std::ops::Range<usize>, y: std::ops::Range<usize>, color: [u8; 4]| {
+        for row in y {
+            for col in x.clone() {
+                let i = (row * SIZE + col) * 4;
+                rgba[i..i + 4].copy_from_slice(&color);
+            }
+        }
+    };
+    fill(4..60, 8..46, FRAME);
+    fill(8..56, 12..42, SCREEN);
+    fill(28..36, 46..53, FRAME);
+    fill(18..46, 53..57, FRAME);
+    // Pointeur : triangle rectangle, pointe en haut à gauche.
+    for row in 0..18 {
+        fill(24..25 + row * 2 / 3, 17 + row..18 + row, POINTER);
+    }
+    egui::IconData {
+        rgba,
+        width: SIZE as u32,
+        height: SIZE as u32,
+    }
+}
 
 /// Entrée du carnet en cours de modification.
 struct Editor {
@@ -52,6 +94,10 @@ impl App {
         cc.egui_ctx.set_theme(theme(config.display.theme));
         // Ctrl+Plus et Ctrl+Moins vont au serveur, pas au zoom de l'interface.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        // Clic pris par un élément de l'interface seulement s'il est dessus, pas à quelques points
+        // à côté : un clic sur l'écran distant, au bord d'une barre de défilement, ne va qu'au
+        // serveur.
+        cc.egui_ctx.all_styles_mut(|s| s.interaction.interact_radius = 0.0);
         #[cfg(windows)]
         crate::hook::install();
         App {
@@ -135,6 +181,8 @@ impl App {
     }
 
     fn views(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "linux")]
+        self.grab.events();
         let mut closed = Vec::new();
         for i in 0..self.views.len() {
             let output = self.views[i].show(ctx, &mut self.clipboard);
@@ -190,7 +238,8 @@ impl App {
                 .map(|v| v.id)
                 .collect();
             let focused = self.views.iter().find(|v| v.focused() && sending.contains(&v.id));
-            if let Some(delay) = self.grab.update(focused.map(|v| v.id), &sending) {
+            let hovered = focused.is_some_and(|v| v.hovered());
+            if let Some(delay) = self.grab.update(focused.map(|v| v.id), hovered, &sending) {
                 ctx.request_repaint_after(delay);
             }
             for view in &mut self.views {
@@ -490,6 +539,11 @@ impl App {
                 self.about = false;
             }
         }
+        // Sessions toutes fermées entre-temps : plus rien à confirmer.
+        if self.quit && self.views.is_empty() {
+            self.quit = false;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         if self.quit {
             let count = self.views.len();
             let mut close = escape;
@@ -725,8 +779,7 @@ pub fn window(
     mut content: impl FnMut(&mut egui::Ui),
 ) -> WindowKeys {
     let mut keys = WindowKeys::default();
-    let builder = egui::ViewportBuilder::default()
-        .with_title(title)
+    let builder = viewport(title)
         .with_inner_size(size)
         .with_min_inner_size([320.0, 200.0]);
     ctx.show_viewport_immediate(ViewportId::from_hash_of(id), builder, |ui, _| {

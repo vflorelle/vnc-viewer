@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use eframe::egui::{
     self, Color32, ColorImage, CursorIcon, Event, Key, Modifiers, MouseWheelUnit, Pos2, Rect, RichText, TextureHandle,
-    TextureOptions, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+    TextureOptions, Vec2, ViewportCommand, ViewportId,
 };
 
 use crate::config::{Connection, Quality, Scaling, Settings};
@@ -38,8 +38,6 @@ pub struct View {
     label: String,
     texture: Option<TextureHandle>,
     fullscreen: bool,
-    /// Plein écran demandé à l'ouverture de la fenêtre.
-    start_fullscreen: bool,
     menu: bool,
     user: String,
     password: String,
@@ -54,6 +52,10 @@ pub struct View {
     toolbar_height: f32,
     /// La fenêtre de la session a le focus (elle reçoit alors le clavier).
     focused: bool,
+    /// La souris est sur la fenêtre de la session (sous X11, un clic hors d'elle rend le clavier
+    /// au bureau).
+    #[cfg(target_os = "linux")]
+    hovered: bool,
     /// Raccourcis du bureau (Linux), tenus à jour par la fenêtre principale.
     #[cfg(target_os = "linux")]
     pub shortcuts: crate::grab::Shortcuts,
@@ -83,8 +85,7 @@ impl View {
             settings: conn.settings.clone(),
             label: conn.label().to_owned(),
             texture: None,
-            fullscreen: conn.settings.fullscreen,
-            start_fullscreen: conn.settings.fullscreen,
+            fullscreen: false,
             menu: false,
             user: conn.username.clone(),
             password: String::new(),
@@ -95,6 +96,8 @@ impl View {
             sized: false,
             toolbar_height: 0.0,
             focused: false,
+            #[cfg(target_os = "linux")]
+            hovered: false,
             #[cfg(target_os = "linux")]
             shortcuts: Default::default(),
             clip: None,
@@ -129,6 +132,11 @@ impl View {
         self.focused
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn hovered(&self) -> bool {
+        self.hovered
+    }
+
     /// Menu F8 ou propriétés ouverts : le clavier reste à la visionneuse (la fenêtre
     /// d'informations, sans saisie, le laisse au serveur).
     fn dialog_open(&self) -> bool {
@@ -148,13 +156,9 @@ impl View {
             name if name == self.label => format!("{name} — {}", crate::app::APP_NAME),
             name => format!("{} ({name}) — {}", self.label, crate::app::APP_NAME),
         };
-        let builder = ViewportBuilder::default()
-            .with_title(title)
-            // Même programme pour le bureau que la fenêtre principale (autorisations, regroupement).
-            .with_app_id(crate::app::APP_NAME)
+        let builder = crate::app::viewport(title)
             .with_inner_size([1024.0, 768.0])
-            .with_min_inner_size([320.0, 240.0])
-            .with_fullscreen(self.start_fullscreen);
+            .with_min_inner_size([320.0, 240.0]);
         let mut output = Output::default();
         ctx.show_viewport_immediate(self.viewport, builder, |ui, _| self.ui(ui, &mut output, clipboard));
         self.properties_window(ctx, &mut output);
@@ -175,6 +179,10 @@ impl View {
         }
         let gained_focus = focused && !self.focused;
         self.focused = focused;
+        #[cfg(target_os = "linux")]
+        {
+            self.hovered = ui.input(|i| i.pointer.has_pointer());
+        }
 
         // État de la session.
         let (status, prompt, security, cursor, clip_in, bell) = {
@@ -227,11 +235,17 @@ impl View {
             self.keyboard.release(&self.session);
         }
 
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F8)) && connected {
+        // Barre d'outils, menu F8 et plein écran : une fois la session ouverte (identifiants
+        // acceptés).
+        let ready = connected && prompt.is_none();
+        if !ready {
+            self.menu = false;
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F8)) && ready {
             self.menu = !self.menu;
         }
         let menu_step = if self.menu { menu_keys(ui) } else { 0 };
-        if !self.fullscreen && self.settings.toolbar {
+        if ready && !self.fullscreen && self.settings.toolbar {
             let bar = egui::Panel::top("barre").show(ui, |ui| self.toolbar(ui, security, out));
             self.toolbar_height = bar.response.rect.height();
         }
@@ -274,7 +288,7 @@ impl View {
                 }
             }
         });
-        if self.fullscreen && connected {
+        if self.fullscreen && ready {
             self.fullscreen_bar(ui, security, out);
         }
         if self.menu {
@@ -323,13 +337,12 @@ impl View {
         }
     }
 
-    /// Fenêtre à la taille de l'écran distant, sans dépasser celui de ce PC.
+    /// Fenêtre à la taille de l'écran distant, sans dépasser celui de ce PC, puis en plein écran si
+    /// demandé à l'ouverture (elle reprend cette taille en le quittant). Une fois connecté
+    /// seulement : la fenêtre de connexion reste petite.
     fn fit_window(&mut self, ui: &egui::Ui) {
         let Some(texture) = &self.texture else { return };
         self.sized = true;
-        if self.fullscreen {
-            return;
-        }
         let ppp = ui.ctx().pixels_per_point();
         let [w, h] = texture.size().map(|s| s as f32 / ppp);
         let bar = if self.settings.toolbar {
@@ -342,13 +355,18 @@ impl View {
             size = size.min(monitor * 0.9);
         }
         ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(size));
+        if self.settings.fullscreen {
+            self.fullscreen = true;
+            ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(true));
+        }
     }
 
     fn screen(&mut self, ui: &mut egui::Ui, cursor: Option<&crate::decode::Cursor>) {
         let Some(texture) = self.texture.clone() else { return };
         let ppp = ui.ctx().pixels_per_point();
         let native = Vec2::new(texture.size()[0] as f32, texture.size()[1] as f32) / ppp;
-        let rect = match self.settings.scaling {
+        // Image entière, et sa partie visible (à 100 %, sans les barres de défilement).
+        let (rect, visible) = match self.settings.scaling {
             Scaling::Fit => {
                 let area = ui.max_rect();
                 let mut scale = (area.width() / native.x).min(area.height() / native.y);
@@ -359,13 +377,29 @@ impl View {
                 let size = native * scale;
                 let rect = Rect::from_min_size(snap(ui.ctx(), area.center() - size / 2.0), size);
                 ui.painter().image(texture.id(), rect, uv(), Color32::WHITE);
-                rect
+                (rect, rect)
             }
             Scaling::Native => {
-                let mut rect = Rect::NOTHING;
-                egui::ScrollArea::both()
+                let (mut rect, mut visible) = (Rect::NOTHING, Rect::NOTHING);
+                // Barres à côté de l'image et non par-dessus : un clic sur elles reste ici. Bords
+                // de l'image sans ombre.
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                ui.spacing_mut().scroll.fade.strength = 0.0;
+                // Barres selon la place sans elles (l'une réduit la place de l'autre), pas selon
+                // l'image précédente : une barre affichée, qui prend de la place, ne reste pas pour
+                // une image qui tient juste dans la fenêtre.
+                let area = ui.available_size();
+                let bar = ui.spacing().scroll.allocated_width();
+                let (wide, tall) = (native.x > area.x.ceil(), native.y > area.y.ceil());
+                let bars = [
+                    wide || (tall && native.x > (area.x - bar).ceil()),
+                    tall || (wide && native.y > (area.y - bar).ceil()),
+                ];
+                egui::ScrollArea::new(bars)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR)
                     .show(ui, |ui| {
+                        visible = ui.clip_rect();
                         // Écran distant plus petit que la fenêtre : centré.
                         let size = native.max(ui.available_size());
                         let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -374,17 +408,19 @@ impl View {
                         rect = Rect::from_min_size(snap(ui.ctx(), min), native);
                         ui.painter().image(texture.id(), rect, uv(), Color32::WHITE);
                     });
-                rect
+                (rect, visible)
             }
         };
+        let shown = rect.intersect(visible);
         let pointer = ui
             .input(|i| i.pointer.hover_pos())
-            .filter(|p| ui.ui_contains_pointer() && rect.contains(*p));
+            .map(|p| in_window(ui.ctx(), p))
+            .filter(|p| over_screen(ui, shown, *p));
         if let Some(pos) = pointer {
             self.draw_cursor(ui, cursor, pos, rect.width() / texture.size()[0] as f32);
         }
         if !self.settings.view_only && !self.dialog_open() {
-            self.pointer_events(ui, rect, texture.size());
+            self.pointer_events(ui, rect, shown, texture.size());
         }
     }
 
@@ -423,10 +459,9 @@ impl View {
         .image(texture.id(), rect, uv(), Color32::WHITE);
     }
 
-    fn pointer_events(&mut self, ui: &egui::Ui, rect: Rect, size: [usize; 2]) {
-        let layer = ui.layer_id();
-        let ctx = ui.ctx().clone();
-        let on_screen = |pos: Pos2| rect.contains(pos) && ctx.layer_id_at(pos) == Some(layer);
+    /// `rect` : image entière ; `shown` : sa partie visible, seule à recevoir la souris.
+    fn pointer_events(&mut self, ui: &egui::Ui, rect: Rect, shown: Rect, size: [usize; 2]) {
+        let on_screen = |pos: Pos2| over_screen(ui, shown, in_window(ui.ctx(), pos));
         let to_remote = |pos: Pos2| -> (u16, u16) {
             let rel = (pos - rect.min) / rect.size();
             let x = (rel.x * size[0] as f32).clamp(0.0, size[0] as f32 - 1.0);
@@ -599,8 +634,15 @@ impl View {
     fn fullscreen_bar(&mut self, ui: &mut egui::Ui, security: Option<SecurityInfo>, out: &mut Output) {
         let ctx = ui.ctx().clone();
         let id = egui::Id::unique("barre plein écran");
-        let near_top = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.y < 4.0);
-        let shown = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        // Affichée et largeur de la barre à l'image précédente (0 : jamais affichée).
+        let (shown, width) = ctx.data(|d| d.get_temp::<(bool, f32)>(id)).unwrap_or_default();
+        // Haut de l'écran, au-dessus de la barre (avant sa première apparition : la moitié
+        // centrale).
+        let screen = ctx.content_rect();
+        let half = if width > 0.0 { width / 2.0 } else { screen.width() / 4.0 };
+        let near_top = ctx
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| p.y < 4.0 && (p.x - screen.center().x).abs() <= half);
         if !(near_top || shown) {
             return;
         }
@@ -621,7 +663,7 @@ impl View {
             .rect
             .expand(16.0)
             .contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1.0, -1.0)));
-        ctx.data_mut(|d| d.insert_temp(id, near_top || keep));
+        ctx.data_mut(|d| d.insert_temp(id, (near_top || keep, response.rect.width())));
     }
 
     /// `step` : déplacement demandé au clavier (`menu_keys`).
@@ -771,8 +813,8 @@ impl View {
                         "desktop shortcuts left to the desktop (not supported by it)"
                     ),
                     Shortcuts::NotRequested => tr!(
-                        "raccourcis du bureau laissés au bureau (touches spéciales désactivées, lecture seule, menu ouvert ou fenêtre sans le focus)",
-                        "desktop shortcuts left to the desktop (special keys off, view only, menu open or window not focused)"
+                        "raccourcis du bureau laissés au bureau (touches spéciales désactivées, lecture seule, menu ouvert, fenêtre sans le focus ou, sous X11, rendus par un clic hors de la fenêtre)",
+                        "desktop shortcuts left to the desktop (special keys off, view only, menu open, window not focused or, on X11, given back by a click outside the window)"
                     ),
                     Shortcuts::Pending => tr!(
                         "raccourcis du bureau demandés, pas encore accordés par celui-ci (ou refusés)",
@@ -964,6 +1006,20 @@ fn menu_navigation(ui: &egui::Ui, items: &[egui::Response], step: isize) {
     }
 }
 
+/// Position de la souris ramenée dans la fenêtre : au bord de l'écran, en plein écran, le système
+/// peut la donner un peu au-delà sans que la souris ait quitté la fenêtre (le curseur de ce PC
+/// apparaîtrait par éclairs à la place de celui du serveur).
+fn in_window(ctx: &egui::Context, pos: Pos2) -> Pos2 {
+    let window = ctx.content_rect();
+    pos.clamp(window.min, window.max)
+}
+
+/// La souris est sur `shown`, partie visible de l'écran distant, sans fenêtre de l'interface
+/// par-dessus.
+fn over_screen(ui: &egui::Ui, shown: Rect, pos: Pos2) -> bool {
+    shown.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
+}
+
 /// Position arrondie au pixel de l'écran (image nette, sans demi-pixels).
 fn snap(ctx: &egui::Context, pos: Pos2) -> Pos2 {
     let ppp = ctx.pixels_per_point();
@@ -1047,6 +1103,7 @@ impl Keyboard {
             match event {
                 Event::Key {
                     key,
+                    physical_key,
                     pressed,
                     modifiers,
                     ..
@@ -1055,7 +1112,10 @@ impl Keyboard {
                     let keysym = keys::special(key)
                         .or_else(|| {
                             (modifiers.ctrl || modifiers.alt)
-                                .then(|| keys::printable(key, modifiers.shift))
+                                .then(|| {
+                                    layout_key(key, physical_key, modifiers.shift)
+                                        .or_else(|| keys::printable(key, modifiers.shift))
+                                })
                                 .flatten()
                         })
                         .filter(|&k| keys::group(k).is_none_or(|g| settings.sends(g)));
@@ -1097,6 +1157,30 @@ impl Keyboard {
         }
         self.sync(session, modifiers);
     }
+}
+
+/// Touche tapée avec Ctrl ou Alt que la fenêtre confond avec une autre ou dont elle ne donne que
+/// la position :
+/// - touche du pavé numérique, reconnue à sa position appuyée : elle part comme telle (Ctrl+« - »
+///   du pavé : zoom arrière, quelle que soit la disposition du serveur) ;
+/// - chiffre de la rangée du haut, faute de nom pour son caractère (« & », « é »… sur un clavier
+///   AZERTY) : il part tel que la disposition de ce PC le donne, Ctrl+& et non Ctrl+1, qui y
+///   demande Maj.
+#[cfg(target_os = "linux")]
+fn layout_key(key: Key, physical: Option<Key>, shift: bool) -> Option<u32> {
+    if let Some((scancode, keysym)) = keys::numpad(key)
+        && crate::grab::held(scancode)
+    {
+        return Some(keysym);
+    }
+    let scancode = keys::digit_scancode(key).filter(|_| physical == Some(key))?;
+    crate::grab::keysym(scancode, shift)
+}
+
+/// Sous Windows, le crochet clavier prend ces touches avant la fenêtre.
+#[cfg(not(target_os = "linux"))]
+fn layout_key(_: Key, _: Option<Key>, _: bool) -> Option<u32> {
+    None
 }
 
 fn encoding_name(encoding: i32) -> String {

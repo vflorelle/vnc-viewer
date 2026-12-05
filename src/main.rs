@@ -21,15 +21,11 @@ mod security;
 mod session;
 mod viewer;
 
-use eframe::egui;
-
 fn main() {
     let loaded = config::Config::load();
     i18n::set(loaded.0.display.language);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(app::APP_NAME)
-            .with_app_id(app::APP_NAME)
+        viewport: app::viewport(app::APP_NAME)
             .with_inner_size([640.0, 460.0])
             .with_min_inner_size([360.0, 240.0]),
         ..Default::default()

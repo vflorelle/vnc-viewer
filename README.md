@@ -80,18 +80,20 @@ Rust. Les polices d'egui intégrées (Hack, Ubuntu, Noto Emoji…) gardent leurs
   les propriétés d'une session, sont des fenêtres à part (jamais rognées par la fenêtre
   principale) ; `Entrée` les valide, `Échap` les ferme.
 - **Session** : une fenêtre par connexion, à la taille de l'écran distant (sans dépasser celui
-  de ce PC). La barre d'outils (masquable) montre si la session est **chiffrée** (vert) ou non
+  de ce PC), puis en plein écran si demandé à l'ouverture (elle reprend cette taille en le
+  quittant), une fois connecté. La barre d'outils (masquable), absente tant que la connexion
+  n'est pas établie comme le menu `F8`, montre si la session est **chiffrée** (vert) ou non
   (orange, le détail au survol) et donne : plein écran, *Ajuster* (écran distant ajusté à la
   fenêtre, proportions gardées) ou *100 %* (un pixel distant par pixel de l'écran, centré, barres
-  de défilement s'il est plus grand que la fenêtre), qualité, `Ctrl+Alt+Suppr`, lecture seule,
-  actualiser, **Informations** (serveur, port, protocole, transport TCP, taille de l'écran,
-  sécurité, couleurs, encodages reçus, données reçues et débit, boutons de souris, presse-papiers
-  et clavier pris en charge), **Propriétés** (les réglages de l'entrée, dans une fenêtre à part,
-  appliqués tout de suite ; le chiffrement et le partage du serveur à la connexion suivante),
-  déconnecter. En plein écran, elle apparaît en approchant la souris du haut de l'écran.
-  **`F8`** ouvre le même menu (plus *Envoyer F8* et l'affichage de la barre d'outils) ; `Échap`
-  le referme. Les changements faits pendant la session sont gardés dans le carnet pour la fois
-  suivante.
+  de défilement à côté de l'image s'il est plus grand que la fenêtre), qualité, `Ctrl+Alt+Suppr`,
+  lecture seule, actualiser, **Informations** (serveur, port, protocole, transport TCP, taille de
+  l'écran, sécurité, couleurs, encodages reçus, données reçues et débit, boutons de souris,
+  presse-papiers et clavier pris en charge), **Propriétés** (les réglages de l'entrée, dans une
+  fenêtre à part, appliqués tout de suite ; le chiffrement et le partage du serveur à la connexion
+  suivante), déconnecter. En plein écran, elle apparaît en approchant la souris du haut de
+  l'écran, au-dessus d'elle. **`F8`** ouvre le même menu (plus *Envoyer F8* et l'affichage de la
+  barre d'outils) ; `Échap` le referme. Les changements faits pendant la session sont gardés dans
+  le carnet pour la fois suivante.
 - **Authentification** : le curseur est dans le premier champ à remplir (nom d'utilisateur s'il
   est demandé et vide, sinon mot de passe) ; `Entrée` valide depuis l'un ou l'autre. Après un
   refus, *Se reconnecter* redemande les identifiants avec ceux déjà tapés, pour corriger sans
@@ -108,14 +110,17 @@ Rust. Les polices d'egui intégrées (Hack, Ubuntu, Noto Emoji…) gardent leurs
   quelques pixels.
 - **Clavier** : tant que la fenêtre de la session a le focus, les touches vont au serveur :
   caractères tapés (AltGr et touches mortes compris : `@`, `€`, `^` puis `e` donne `ê`),
-  `Échap`, touches de fonction, raccourcis avec `Ctrl` ou `Alt` (avec `Maj` en plus, la lettre
-  part en majuscule : `Ctrl+Maj+Z`). Seul `F8` reste à la visionneuse (*Envoyer F8* dans son
+  `Échap`, touches de fonction, raccourcis avec `Ctrl` ou `Alt`, la touche partant telle que la
+  disposition de ce PC la donne sans eux (avec `Maj` en plus, la lettre part en majuscule :
+  `Ctrl+Maj+Z` ; sur un clavier AZERTY, `Ctrl+1` part en `Ctrl+&`, comme sur le serveur, et non en
+  `Ctrl+Maj+1`). Seul `F8` reste à la visionneuse (*Envoyer F8* dans son
   menu, où les flèches haut et bas, ou `Tab`, passent d'un élément à l'autre en boucle sans en
   sortir, et `Entrée` valide). Sous Windows, un crochet clavier, dans son propre thread, prend en
   plus pour la session qui a le focus ce que Windows garde pour lui ou que la fenêtre ignore :
   `Alt+F4`, `Menu` (la touche du menu contextuel), `Pause`, `Maj+Suppr`, `Ctrl+Inser` et
-  `Maj+Inser` (que la fenêtre changerait en couper, copier, coller) toujours, et selon les
-  réglages :
+  `Maj+Inser` (que la fenêtre changerait en couper, copier, coller), les touches de caractère et
+  du pavé numérique avec `Ctrl` ou `Alt` (la fenêtre ne donne ni le caractère de `&`, `é`… ni le
+  pavé) toujours, et selon les réglages :
   - *Touches spéciales* (activé par défaut) : touche Windows, avec toute touche appuyée en même
     temps (`Win+L`, `Win+Tab`, `Win+flèche`…), `Impr. écran`, `Alt+Tab`, `Alt+Échap`,
     `Ctrl+Échap` ;
@@ -126,15 +131,22 @@ Rust. Les polices d'egui intégrées (Hack, Ubuntu, Noto Emoji…) gardent leurs
   Windows n'appelle pas le crochet pour ses propres fenêtres. `Ctrl+Alt+Suppr` ne peut pas être
   intercepté : bouton de la barre ou du menu `F8`. `Win+L` part au serveur, mais Windows verrouille
   quand même ce PC. Les verrouillages (`Verr. Maj`, `Verr. Num`) restent sur ce PC : les
-  caractères envoyés en tiennent compte. Sous Linux, tout passe par la fenêtre, selon les mêmes
-  réglages. Le bureau (GNOME, KDE…) garde d'ordinaire ses raccourcis
-  (touche Windows, `Alt+Tab`, `Alt+F4`, `Impr. écran`, verrouillage…) : avec *Touches spéciales*,
-  la session les lui demande tant qu'elle a le focus : sous Wayland par le protocole
-  d'inhibition des raccourcis (GNOME demande une fois l'autorisation ; les touches de volume
-  et multimédia échappent alors aussi au bureau, et ne partent que si leur réglage le permet),
-  sous X11 en prenant le clavier (dès que le bureau le lâche, par exemple au relâchement d'`Alt`
-  après un retour par `Alt+Tab`). *Informations* en donne l'état : pris, pas encore
-  accordés, repris par le bureau…
+  caractères envoyés en tiennent compte, comme le fait sa disposition (sous Linux, `Verr. Maj`
+  n'agit d'ordinaire que sur les lettres, sauf option du bureau « Verr. Maj agit comme Maj »).
+  Sous Linux, tout passe par la fenêtre, selon les mêmes réglages ; avec `Ctrl` ou `Alt`, les
+  chiffres partent selon la disposition lue du bureau, et le pavé numérique, que la fenêtre
+  confond avec d'autres touches, est reconnu à sa position (`Ctrl+-` du pavé : zoom arrière,
+  quelle que soit la disposition du serveur). Le bureau (GNOME, KDE…) garde d'ordinaire ses
+  raccourcis (touche Windows, `Alt+Tab`, `Alt+F4`, `Impr. écran`, verrouillage…) : avec *Touches
+  spéciales*, la session les lui demande tant qu'elle a le focus : sous Wayland par le protocole
+  d'inhibition des raccourcis (GNOME demande une fois l'autorisation ; les touches de volume et
+  multimédia échappent alors aussi au bureau, et ne partent que si leur réglage le permet), sous
+  X11 en prenant le clavier (dès que le bureau le lâche, par exemple au relâchement d'`Alt` après
+  un retour par `Alt+Tab`). Privé du clavier, le bureau ne peut pas ouvrir ses menus
+  (*Activités*, liste des fenêtres d'une application…), même à la souris : un clic hors de la
+  fenêtre le lui rend, jusqu'au retour de la souris sur la session, et le menu s'ouvre au clic
+  suivant (le coin actif, sans clic, reste inactif tant que la session a le clavier).
+  *Informations* en donne l'état : pris, pas encore accordés, repris par le bureau…
 - **Presse-papiers** : copié sur le serveur, il arrive sur ce PC ; copié sur ce PC, il part vers
   le serveur quand la fenêtre de la session a le focus. En texte Unicode avec les serveurs qui
   gèrent le presse-papiers étendu (TigerVNC…), sinon en Latin-1, le seul jeu du protocole de

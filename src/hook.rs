@@ -4,7 +4,8 @@
 //! serveur : Alt+F4, Menu et Pause toujours, et selon les réglages la touche Windows (avec toute
 //! touche appuyée en même temps, comme Win+L), Impr. écran, Alt+Tab, Alt+Échap, Ctrl+Échap, le
 //! volume, les touches multimédia. Il prend aussi Maj+Suppr, Ctrl+Inser et Maj+Inser, que la
-//! fenêtre changerait en commandes du presse-papiers.
+//! fenêtre changerait en commandes du presse-papiers, et les touches de caractère et du pavé
+//! numérique tapées avec Ctrl ou Alt, dont la fenêtre ne donne pas assez (voir `character`).
 //!
 //! Le crochet a son propre thread et sa boucle de messages : Windows retire sans prévenir un
 //! crochet qui tarde à répondre, ce qui arriverait sur le thread de l'interface pendant qu'il
@@ -22,13 +23,14 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MAPVK_VK_TO_CHAR, MapVirtualKeyW, VIRTUAL_KEY, VK_DELETE, VK_ESCAPE, VK_F4, VK_INSERT, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_TAB,
+    GetKeyboardLayout, ToUnicodeEx, VIRTUAL_KEY, VK_DELETE, VK_ESCAPE, VK_F4, VK_INSERT, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG, SetWindowsHookExW,
-    TranslateMessage, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION,
+    KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG, SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL, WM_KEYDOWN,
+    WM_SYSKEYDOWN,
 };
 
 use crate::config::Settings;
@@ -175,10 +177,15 @@ impl Hook {
         // Touche Windows prise : les touches appuyées avec elle (Win+L, Win+flèche…) le sont aussi,
         // sans quoi Windows ferait le raccourci ici.
         let with_super = self.pressed.contains_key(&VK_LWIN.0) || self.pressed.contains_key(&VK_RWIN.0);
+        // Raccourci avec Ctrl ou Alt, mais pas AltGr (Ctrl et Alt de droite pour Windows), qui
+        // sert à taper des caractères (« @ », « € »…) laissés à la fenêtre.
+        let command = (ctrl || alt) && !self.modifiers.contains(&VK_RMENU.0);
+        let numpad = (0x60..=0x6f).contains(&vk);
         let extended = event.flags.0 & LLKHF_EXTENDED.0 != 0;
-        let Some(keysym) =
-            keys::virtual_key(vk, extended).or_else(|| with_super.then(|| character(vk, shift)).flatten())
-        else {
+        let typed = (with_super || command)
+            .then(|| character(vk, event.scanCode, shift))
+            .flatten();
+        let Some(keysym) = keys::virtual_key(vk, extended).or(typed) else {
             return false;
         };
         // Combinaisons que Windows garde pour lui : touches spéciales, comme la touche Windows.
@@ -189,13 +196,15 @@ impl Hook {
             keys::group(keysym)
         };
         // Alt+F4, les touches que la fenêtre ne transmet pas (Menu, Pause) ou qu'elle change en
-        // commandes du presse-papiers, celles appuyées avec la touche Windows prise, et selon les
-        // réglages les touches spéciales, de volume et multimédia.
+        // commandes du presse-papiers, celles appuyées avec la touche Windows prise, les raccourcis
+        // sur une touche de caractère ou du pavé numérique, et selon les réglages les touches
+        // spéciales, de volume et multimédia.
         let take = (alt && vk == VK_F4.0)
             || keysym == keys::MENU
             || keysym == keys::PAUSE
             || ((ctrl || shift) && (vk == VK_INSERT.0 || vk == VK_DELETE.0))
             || with_super
+            || (command && (typed.is_some() || numpad))
             || group.is_some_and(|g| target.settings.sends(g));
         if !take {
             return false;
@@ -213,16 +222,26 @@ impl Hook {
     }
 }
 
-/// Touche de caractère : ce qu'elle produit sans Maj selon la disposition du clavier, une lettre en
-/// majuscule avec Maj (comme `keys::printable`).
-fn character(vk: u16, shift: bool) -> Option<u32> {
-    // SAFETY : simple traduction, sans état. Le bit fort marque une touche morte.
-    let code = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_CHAR) } & 0x7fff_ffff;
-    let c = char::from_u32(code).filter(|c| *c != '\0' && !c.is_control())?;
-    let c = if shift {
-        c.to_uppercase().next()
-    } else {
-        c.to_lowercase().next()
-    }?;
-    Some(keys::char_keysym(c))
+/// Touche de caractère : ce qu'elle produit avec Maj s'il y a lieu, sans Ctrl ni Alt, selon la
+/// disposition de la fenêtre au premier plan (celle de la session), comme le veut le protocole
+/// (voir `keys::printable`). Sur un clavier AZERTY, Ctrl+1 part donc en Ctrl+« & », comme la
+/// touche le tape, et non en Ctrl+« 1 », qui demanderait Maj au serveur. La fenêtre ne donne pas
+/// le caractère d'une telle touche, faute de nom pour lui.
+fn character(vk: u16, scancode: u32, shift: bool) -> Option<u32> {
+    let mut state = [0u8; 256];
+    if shift {
+        state[usize::from(VK_SHIFT.0)] = 0x80;
+    }
+    let mut text = [0u16; 4];
+    // SAFETY : traduction sans effet sur l'état du clavier (drapeau 4 : les touches mortes en cours
+    // restent intactes) ; une touche morte renvoie un nombre négatif et son caractère.
+    let n = unsafe {
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
+        ToUnicodeEx(u32::from(vk), scancode, &state, &mut text, 4, Some(layout))
+    };
+    if n == 0 {
+        return None;
+    }
+    let c = char::decode_utf16([text[0]]).next()?.ok()?;
+    (!c.is_control()).then(|| keys::char_keysym(c))
 }

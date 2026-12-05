@@ -52,12 +52,14 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Raccourcis du bureau (touche Windows, Alt+Tab…) envoyés au serveur : inhibition sous Wayland,
-# clavier pris sous X11, sur la connexion de la couche des fenêtres (bibliothèques déjà utilisées)
+# clavier pris sous X11, sur la connexion de la couche des fenêtres, et disposition du clavier
+# (bibliothèques déjà utilisées)
 raw-window-handle = "0.6"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 x11-dl = "2.21"
+xkbcommon-dl = "0.4"
 
 [profile.release]
 opt-level = 3

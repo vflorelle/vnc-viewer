@@ -134,6 +134,29 @@ pub fn printable(key: Key, shift: bool) -> Option<u32> {
     Some(char_keysym(c))
 }
 
+/// Position d'un chiffre de la rangée du haut (code PC : 2 pour 1, … 11 pour 0).
+#[cfg(target_os = "linux")]
+pub fn digit_scancode(key: Key) -> Option<u16> {
+    let digit = key.name().parse::<u16>().ok().filter(|d| *d < 10)?;
+    Some(if digit == 0 { 11 } else { digit + 1 })
+}
+
+/// Touche du pavé numérique que la fenêtre confond avec une autre (« - » du pavé et de la rangée
+/// du haut…) : sa position (code PC) et son keysym.
+#[cfg(target_os = "linux")]
+pub fn numpad(key: Key) -> Option<(u16, u32)> {
+    const DIGITS: [u16; 10] = [82, 79, 80, 81, 75, 76, 77, 71, 72, 73];
+    Some(match key {
+        Key::Minus => (74, 0xffad),
+        Key::Plus => (78, 0xffab),
+        Key::Slash => (98, 0xffaf),
+        _ => {
+            let digit = key.name().parse::<u32>().ok().filter(|d| *d < 10)?;
+            (DIGITS[digit as usize], 0xffb0 + digit)
+        }
+    })
+}
+
 /// Touches virtuelles de Windows sans caractère ; `extended` : touche du pavé de navigation
 /// ou Entrée du pavé numérique.
 #[cfg(windows)]
@@ -211,5 +234,15 @@ mod tests {
         assert_eq!(printable(Key::Minus, false), Some(0x2d));
         assert_eq!(printable(Key::Space, false), Some(0x20));
         assert_eq!(printable(Key::F1, false), None);
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(digit_scancode(Key::Num1), Some(2));
+            assert_eq!(digit_scancode(Key::Num0), Some(11));
+            assert_eq!(digit_scancode(Key::A), None);
+            assert_eq!(numpad(Key::Minus), Some((74, 0xffad)));
+            assert_eq!(numpad(Key::Num0), Some((82, 0xffb0)));
+            assert_eq!(numpad(Key::Num9), Some((73, 0xffb9)));
+            assert_eq!(numpad(Key::A), None);
+        }
     }
 }
