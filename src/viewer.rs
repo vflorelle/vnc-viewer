@@ -414,10 +414,11 @@ impl View {
         let shown = rect.intersect(visible);
         let pointer = ui
             .input(|i| i.pointer.hover_pos())
-            .map(|p| in_window(ui.ctx(), p))
-            .filter(|p| over_screen(ui, shown, *p));
-        if let Some(pos) = pointer {
-            self.draw_cursor(ui, cursor, pos, rect.width() / texture.size()[0] as f32);
+            .map(|p| pixel(ui.ctx(), p))
+            .filter(|p| over_screen(ui, shown, p.center()));
+        if let Some(pixel) = pointer {
+            // Point actif du curseur sur le pixel de la souris.
+            self.draw_cursor(ui, cursor, pixel.min, rect.width() / texture.size()[0] as f32);
         }
         if !self.settings.view_only && !self.dialog_open() {
             self.pointer_events(ui, rect, shown, texture.size());
@@ -461,9 +462,9 @@ impl View {
 
     /// `rect` : image entière ; `shown` : sa partie visible, seule à recevoir la souris.
     fn pointer_events(&mut self, ui: &egui::Ui, rect: Rect, shown: Rect, size: [usize; 2]) {
-        let on_screen = |pos: Pos2| over_screen(ui, shown, in_window(ui.ctx(), pos));
+        let on_screen = |pos: Pos2| over_screen(ui, shown, pixel(ui.ctx(), pos).center());
         let to_remote = |pos: Pos2| -> (u16, u16) {
-            let rel = (pos - rect.min) / rect.size();
+            let rel = (pixel(ui.ctx(), pos).center() - rect.min) / rect.size();
             let x = (rel.x * size[0] as f32).clamp(0.0, size[0] as f32 - 1.0);
             let y = (rel.y * size[1] as f32).clamp(0.0, size[1] as f32 - 1.0);
             (x as u16, y as u16)
@@ -1006,12 +1007,19 @@ fn menu_navigation(ui: &egui::Ui, items: &[egui::Response], step: isize) {
     }
 }
 
-/// Position de la souris ramenée dans la fenêtre : au bord de l'écran, en plein écran, le système
-/// peut la donner un peu au-delà sans que la souris ait quitté la fenêtre (le curseur de ce PC
-/// apparaîtrait par éclairs à la place de celui du serveur).
-fn in_window(ctx: &egui::Context, pos: Pos2) -> Pos2 {
+/// Pixel de la fenêtre sous la souris, dont le centre donne la position envoyée au serveur. Le
+/// système donne sa position avec des fractions de pixel, qui varient sans qu'elle change de pixel,
+/// et parfois un peu hors de la fenêtre au bord de l'écran, en plein écran, sans qu'elle l'ait
+/// quittée. Sur une image réduite, un pixel de ce PC couvre plusieurs pixels du serveur : la
+/// position envoyée alternerait entre eux, et avec elle le curseur du serveur (flèche et double
+/// flèche au bord de son écran).
+fn pixel(ctx: &egui::Context, pos: Pos2) -> Rect {
+    let ppp = ctx.pixels_per_point();
     let window = ctx.content_rect();
-    pos.clamp(window.min, window.max)
+    let first = (window.min.to_vec2() * ppp).ceil();
+    let last = (window.max.to_vec2() * ppp).floor() - Vec2::splat(1.0);
+    let pixel = (pos.to_vec2() * ppp).floor().max(first).min(last.max(first));
+    Rect::from_min_size((pixel / ppp).to_pos2(), Vec2::splat(1.0 / ppp))
 }
 
 /// La souris est sur `shown`, partie visible de l'écran distant, sans fenêtre de l'interface
@@ -1221,4 +1229,25 @@ fn human_size(bytes: f64) -> String {
         text
     };
     format!("{text} {}", units[unit])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pixel_under_pointer() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |_| {});
+        let last = Rect::from_min_size(Pos2::new(1919.0, 500.0), Vec2::splat(1.0));
+        // Fractions sur un même pixel, et un peu au-delà du bord : le même pixel.
+        for x in [1919.0, 1919.8, 1920.6] {
+            assert_eq!(pixel(&ctx, Pos2::new(x, 500.3)), last);
+        }
+        assert_eq!(pixel(&ctx, Pos2::new(-0.8, -0.8)).min, Pos2::ZERO);
+    }
 }
