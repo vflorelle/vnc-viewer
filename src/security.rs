@@ -3,15 +3,16 @@
 
 use std::io::{self, Read, Write};
 
-use aes::cipher::generic_array::GenericArray;
-use aes::cipher::{BlockEncrypt, KeyInit};
+use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes256};
+use crypto_bigint::modular::{BoxedMontyForm, BoxedMontyParams};
+use crypto_bigint::{BoxedUint, NonZero, Odd};
 use eax::Eax;
-use eax::aead::AeadInPlace;
+use eax::aead::AeadInOut;
+use getrandom::SysRng;
 use md5::Md5;
-use rand_core::{OsRng, RngCore};
 use rsa::traits::PublicKeyParts;
-use rsa::{BigUint, Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey};
+use rsa::{Pkcs1v15Encrypt, PrivateKey, PublicKey};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
@@ -27,7 +28,7 @@ pub fn vnc_response(password: &str, challenge: &[u8; 16]) -> [u8; 16] {
     let cipher = des::Des::new(&key.into());
     let mut response = *challenge;
     for block in response.as_chunks_mut::<8>().0 {
-        cipher.encrypt_block(GenericArray::from_mut_slice(block));
+        cipher.encrypt_block(block.into());
     }
     response
 }
@@ -59,13 +60,13 @@ pub struct WireKey {
 }
 
 impl WireKey {
-    pub fn of(key: &RsaPublicKey) -> Self {
-        let bits = key.n().bits() as u32;
+    pub fn of(key: &PublicKey) -> Self {
+        let bits = key.n().bit_width();
         let size = bits.div_ceil(8) as usize;
         WireKey {
             bits,
-            n: padded(key.n(), size),
-            e: padded(key.e(), size),
+            n: padded(&key.n_bytes(), size),
+            e: padded(&key.e_bytes(), size),
         }
     }
 
@@ -89,11 +90,11 @@ impl WireKey {
         output.write_all(&self.e)
     }
 
-    pub fn public(&self) -> io::Result<RsaPublicKey> {
-        RsaPublicKey::new_with_max_size(
-            BigUint::from_bytes_be(&self.n),
-            BigUint::from_bytes_be(&self.e),
-            MAX_KEY_BITS as usize,
+    pub fn public(&self) -> io::Result<PublicKey> {
+        PublicKey::new_with_size_limits(
+            BoxedUint::from_be_slice_vartime(&self.n),
+            BoxedUint::from_be_slice_vartime(&self.e),
+            MIN_KEY_BITS as usize..=MAX_KEY_BITS as usize,
         )
         .map_err(|e| protocol_error(tr!("clé du serveur invalide ({e})", "invalid server key ({e})")))
     }
@@ -105,11 +106,30 @@ impl WireKey {
     }
 }
 
-fn padded(value: &BigUint, size: usize) -> Vec<u8> {
-    let bytes = value.to_bytes_be();
+/// Nombre grand-boutiste complété à gauche par des zéros jusqu'à `size` octets.
+fn padded(bytes: &[u8], size: usize) -> Vec<u8> {
     let mut out = vec![0; size.saturating_sub(bytes.len())];
-    out.extend_from_slice(&bytes);
+    out.extend_from_slice(bytes);
     out
+}
+
+/// `base` puissance `exponent` modulo `modulus` (impair, comme tout nombre premier
+/// Diffie-Hellman), sur autant d'octets que lui ; `None` pour un module pair ou nul.
+pub fn mod_pow(base: &[u8], exponent: &[u8], modulus: &[u8]) -> Option<Vec<u8>> {
+    let bits = (modulus.len() * 8) as u32;
+    let modulus = BoxedUint::from_be_slice(modulus, bits).ok()?;
+    let base = BoxedUint::from_be_slice_vartime(base) % &NonZero::new(modulus.clone()).into_option()?;
+    let params = BoxedMontyParams::new(Odd::new(modulus).into_option()?);
+    let power = BoxedMontyForm::new(base, &params).pow(&BoxedUint::from_be_slice_vartime(exponent));
+    Some(padded(
+        &power.retrieve().to_be_bytes_trimmed_vartime(),
+        bits as usize / 8,
+    ))
+}
+
+/// Octets aléatoires du système.
+fn random(buf: &mut [u8]) -> io::Result<()> {
+    getrandom::fill(buf).map_err(|e| io::Error::other(format!("aléa du système : {e}")))
 }
 
 /// Clés AES des deux sens, dérivées des deux nombres aléatoires échangés :
@@ -151,15 +171,15 @@ pub fn ra2(conn: &mut Conn, key256: bool, all: bool, auth: &mut dyn Auth) -> io:
     }
     // Clé du client de la même taille que celle du serveur, à usage unique.
     let client_key =
-        RsaPrivateKey::new(&mut OsRng, server.bits as usize).map_err(|e| io::Error::other(format!("RSA : {e}")))?;
+        PrivateKey::new(&mut SysRng, server.bits as usize).map_err(|e| io::Error::other(format!("RSA : {e}")))?;
     let client = WireKey::of(&client_key.to_public_key());
     client.write(&mut conn.output)?;
 
     let random_len = if key256 { 32 } else { 16 };
     let mut client_random = vec![0; random_len];
-    OsRng.fill_bytes(&mut client_random);
+    random(&mut client_random)?;
     let encrypted = server_key
-        .encrypt(&mut OsRng, Pkcs1v15Encrypt, &client_random)
+        .encrypt(&mut SysRng, Pkcs1v15Encrypt, &client_random)
         .map_err(|e| io::Error::other(format!("RSA : {e}")))?;
     conn.output.write_all(&(encrypted.len() as u16).to_be_bytes())?;
     conn.output.write_all(&encrypted)?;
@@ -232,7 +252,7 @@ pub fn ra2(conn: &mut Conn, key256: bool, all: bool, auth: &mut dyn Auth) -> io:
 /// Authentification Apple (partage d'écran de macOS) : Diffie-Hellman, puis identifiants du
 /// compte macOS chiffrés en AES-128 avec le MD5 du secret commun.
 pub fn ard(conn: &mut Conn, user: &str, password: &str) -> io::Result<()> {
-    let generator = BigUint::from(conn.input.u16()?);
+    let generator = conn.input.u16()?.to_be_bytes();
     let len = usize::from(conn.input.u16()?);
     if len == 0 || len > 1024 {
         return Err(protocol_error(tr!(
@@ -240,18 +260,18 @@ pub fn ard(conn: &mut Conn, user: &str, password: &str) -> io::Result<()> {
             "invalid Diffie-Hellman key"
         )));
     }
-    let prime = BigUint::from_bytes_be(&conn.input.read_vec(len)?);
-    let server_public = BigUint::from_bytes_be(&conn.input.read_vec(len)?);
+    let prime = conn.input.read_vec(len)?;
+    let server_public = conn.input.read_vec(len)?;
     let mut private = vec![0; len];
-    OsRng.fill_bytes(&mut private);
-    let private = BigUint::from_bytes_be(&private);
-    let public = generator.modpow(&private, &prime);
-    let secret = server_public.modpow(&private, &prime);
-    let key = Md5::digest(padded(&secret, len));
+    random(&mut private)?;
+    let invalid = || protocol_error(tr!("nombre premier Diffie-Hellman pair", "even Diffie-Hellman prime"));
+    let public = mod_pow(&generator, &private, &prime).ok_or_else(invalid)?;
+    let secret = mod_pow(&server_public, &private, &prime).ok_or_else(invalid)?;
+    let key = Md5::digest(secret);
 
     // Nom puis mot de passe, chacun dans 64 octets terminés par un zéro, le reste aléatoire.
     let mut credentials = [0u8; 128];
-    OsRng.fill_bytes(&mut credentials);
+    random(&mut credentials)?;
     for (field, text) in credentials.as_chunks_mut::<64>().0.iter_mut().zip([user, password]) {
         let text = &text.as_bytes()[..text.len().min(63)];
         field[..text.len()].copy_from_slice(text);
@@ -259,10 +279,10 @@ pub fn ard(conn: &mut Conn, user: &str, password: &str) -> io::Result<()> {
     }
     let cipher = Aes128::new(&key);
     for block in credentials.as_chunks_mut::<16>().0 {
-        cipher.encrypt_block(GenericArray::from_mut_slice(block));
+        cipher.encrypt_block(block.into());
     }
     conn.output.write_all(&credentials)?;
-    conn.output.write_all(&padded(&public, len))?;
+    conn.output.write_all(&public)?;
     conn.output.flush()
 }
 
@@ -275,8 +295,8 @@ enum Cipher {
 impl Cipher {
     fn new(key: &[u8]) -> Self {
         match key.len() {
-            32 => Cipher::Aes256(Box::new(Eax::new(GenericArray::from_slice(key)))),
-            _ => Cipher::Aes128(Box::new(Eax::new(GenericArray::from_slice(key)))),
+            32 => Cipher::Aes256(Box::new(Eax::new_from_slice(key).expect("clé de 32 octets"))),
+            _ => Cipher::Aes128(Box::new(Eax::new_from_slice(key).expect("clé de 16 octets"))),
         }
     }
 }
@@ -331,11 +351,11 @@ impl AesReader {
         let mut data = vec![0; size + TAG_LEN];
         self.inner.read_exact(&mut data)?;
         let tag = data.split_off(size);
-        let nonce = GenericArray::from(self.counter);
-        let tag = GenericArray::from_slice(&tag);
+        let nonce = self.counter.into();
+        let tag = tag.as_slice().try_into().expect("tag de 16 octets");
         let ok = match &self.cipher {
-            Cipher::Aes128(c) => c.decrypt_in_place_detached(&nonce, &len, &mut data, tag),
-            Cipher::Aes256(c) => c.decrypt_in_place_detached(&nonce, &len, &mut data, tag),
+            Cipher::Aes128(c) => c.decrypt_inout_detached(&nonce, &len, data.as_mut_slice().into(), &tag),
+            Cipher::Aes256(c) => c.decrypt_inout_detached(&nonce, &len, data.as_mut_slice().into(), &tag),
         };
         ok.map_err(|_| protocol_error(tr!("message chiffré altéré", "corrupted encrypted message")))?;
         increment(&mut self.counter);
@@ -393,10 +413,10 @@ impl Write for AesWriter {
         for chunk in pending.chunks(MAX_MESSAGE) {
             let len = (chunk.len() as u16).to_be_bytes();
             let mut data = chunk.to_vec();
-            let nonce = GenericArray::from(self.counter);
+            let nonce = self.counter.into();
             let tag = match &self.cipher {
-                Cipher::Aes128(c) => c.encrypt_in_place_detached(&nonce, &len, &mut data),
-                Cipher::Aes256(c) => c.encrypt_in_place_detached(&nonce, &len, &mut data),
+                Cipher::Aes128(c) => c.encrypt_inout_detached(&nonce, &len, data.as_mut_slice().into()),
+                Cipher::Aes256(c) => c.encrypt_inout_detached(&nonce, &len, data.as_mut_slice().into()),
             }
             .map_err(|_| io::Error::other("AES"))?;
             increment(&mut self.counter);
@@ -413,6 +433,13 @@ impl Write for AesWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modular_power() {
+        // 4^13 mod 497 = 445, sur deux octets comme le module ; un module pair est refusé.
+        assert_eq!(mod_pow(&[4], &[13], &[0x01, 0xf1]), Some(vec![0x01, 0xbd]));
+        assert_eq!(mod_pow(&[2], &[13], &[0x01, 0xf0]), None);
+    }
 
     #[test]
     fn vnc_password() {

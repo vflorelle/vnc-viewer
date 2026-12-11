@@ -12,8 +12,8 @@ use eframe::egui::Color32;
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-use rand_core::{OsRng, RngCore};
-use rsa::{Pkcs1v15Encrypt, RsaPrivateKey};
+use getrandom::SysRng;
+use rsa::{Pkcs1v15Encrypt, PrivateKey};
 
 use crate::config::{Encryption, Settings};
 use crate::rfb::{self, Conn, ReadExt};
@@ -223,7 +223,7 @@ fn rsa_aes_session() {
             negotiate(&mut conn, &[rfb::SEC_VNC, rfb::SEC_RA2_256]),
             rfb::SEC_RA2_256
         );
-        let key = RsaPrivateKey::new(&mut OsRng, 1024).unwrap();
+        let key = PrivateKey::new(&mut SysRng, 1024).unwrap();
         let server = WireKey::of(&key.to_public_key());
         server.write(&mut conn.output).unwrap();
         conn.output.flush().unwrap();
@@ -234,11 +234,11 @@ fn rsa_aes_session() {
             .decrypt(Pkcs1v15Encrypt, &conn.input.read_vec(len).unwrap())
             .unwrap();
         let mut server_random = [0u8; 32];
-        OsRng.fill_bytes(&mut server_random);
+        getrandom::fill(&mut server_random).unwrap();
         let encrypted = client
             .public()
             .unwrap()
-            .encrypt(&mut OsRng, Pkcs1v15Encrypt, &server_random)
+            .encrypt(&mut SysRng, Pkcs1v15Encrypt, &server_random)
             .unwrap();
         write(&mut conn, &(encrypted.len() as u16).to_be_bytes());
         write(&mut conn, &encrypted);
@@ -427,33 +427,26 @@ fn encryption_required() {
 #[test]
 fn apple_session() {
     use aes::Aes128;
-    use aes::cipher::generic_array::GenericArray;
-    use aes::cipher::{BlockDecrypt, KeyInit};
+    use aes::cipher::{BlockCipherDecrypt, KeyInit};
     use md5::{Digest, Md5};
-    use rsa::BigUint;
 
     let (port, server) = server(|mut conn| {
         assert_eq!(negotiate(&mut conn, &[rfb::SEC_ARD]), rfb::SEC_ARD);
         // Le calcul est le même pour tout module : un nombre impair quelconque suffit au test.
         let mut prime = [0xc5u8; 128];
         prime[127] |= 1;
-        let prime = BigUint::from_bytes_be(&prime);
-        let private = BigUint::from(123_456_789u64);
-        let public = BigUint::from(2u8).modpow(&private, &prime);
+        let private = 123_456_789u32.to_be_bytes();
+        let public = security::mod_pow(&[2], &private, &prime).unwrap();
         let mut msg = vec![0, 2, 0, 128];
-        msg.extend_from_slice(&prime.to_bytes_be());
-        let mut public_bytes = vec![0; 128 - public.to_bytes_be().len()];
-        public_bytes.extend_from_slice(&public.to_bytes_be());
-        msg.extend_from_slice(&public_bytes);
+        msg.extend_from_slice(&prime);
+        msg.extend_from_slice(&public);
         write(&mut conn, &msg);
         let mut credentials = conn.input.read_vec(128).unwrap();
-        let client = BigUint::from_bytes_be(&conn.input.read_vec(128).unwrap());
-        let secret = client.modpow(&private, &prime).to_bytes_be();
-        let mut padded = vec![0; 128 - secret.len()];
-        padded.extend_from_slice(&secret);
-        let cipher = Aes128::new(&Md5::digest(&padded));
+        let client = conn.input.read_vec(128).unwrap();
+        let secret = security::mod_pow(&client, &private, &prime).unwrap();
+        let cipher = Aes128::new(&Md5::digest(&secret));
         for block in credentials.as_chunks_mut::<16>().0 {
-            cipher.decrypt_block(GenericArray::from_mut_slice(block));
+            cipher.decrypt_block(block.into());
         }
         assert_eq!(&credentials[..4], b"moi\0");
         assert_eq!(&credentials[64..71], b"secret\0");

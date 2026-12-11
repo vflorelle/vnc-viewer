@@ -30,12 +30,6 @@ yanked = "deny"
 # Crates plus maintenues : signalées seulement parmi les dépendances directes (défaut de
 # cargo-deny depuis la 0.22, fixé ici pour les versions précédentes).
 unmaintained = "workspace"
-ignore = [
-    # rsa 0.9 : temps de déchiffrement variable (attaque « Marvin »), qui demande des milliers de
-    # déchiffrements avec la même clé. Ici la clé RSA du client est créée pour une seule
-    # connexion et ne déchiffre qu'un seul message. Corrigé par rsa 0.10.
-    { id = "RUSTSEC-2023-0071", reason = "clé RSA à usage unique, un seul déchiffrement par connexion" },
-]
 
 [bans]
 multiple-versions = "allow"

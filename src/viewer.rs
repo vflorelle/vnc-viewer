@@ -319,7 +319,7 @@ impl View {
         };
         let size = [fb.width, fb.height];
         match &mut self.texture {
-            Some(texture) if texture.size() == size => {
+            Some(texture) if texture.resolution() == size => {
                 let Some([x0, y0, x1, y1]) = fb.dirty.take() else {
                     return;
                 };
@@ -344,7 +344,7 @@ impl View {
         let Some(texture) = &self.texture else { return };
         self.sized = true;
         let ppp = ui.ctx().pixels_per_point();
-        let [w, h] = texture.size().map(|s| s as f32 / ppp);
+        let [w, h] = texture.resolution().map(|s| s as f32 / ppp);
         let bar = if self.settings.toolbar {
             self.toolbar_height
         } else {
@@ -364,7 +364,7 @@ impl View {
     fn screen(&mut self, ui: &mut egui::Ui, cursor: Option<&crate::decode::Cursor>) {
         let Some(texture) = self.texture.clone() else { return };
         let ppp = ui.ctx().pixels_per_point();
-        let native = Vec2::new(texture.size()[0] as f32, texture.size()[1] as f32) / ppp;
+        let native = Vec2::new(texture.resolution()[0] as f32, texture.resolution()[1] as f32) / ppp;
         // Image entière, et sa partie visible (à 100 %, sans les barres de défilement).
         let (rect, visible) = match self.settings.scaling {
             Scaling::Fit => {
@@ -418,10 +418,10 @@ impl View {
             .filter(|p| over_screen(ui, shown, p.center()));
         if let Some(pixel) = pointer {
             // Point actif du curseur sur le pixel de la souris.
-            self.draw_cursor(ui, cursor, pixel.min, rect.width() / texture.size()[0] as f32);
+            self.draw_cursor(ui, cursor, pixel.min, rect.width() / texture.resolution()[0] as f32);
         }
         if !self.settings.view_only && !self.dialog_open() {
-            self.pointer_events(ui, rect, shown, texture.size());
+            self.pointer_events(ui, rect, shown, texture.resolution());
         }
     }
 
@@ -1242,7 +1242,7 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0))),
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |_| {});
+        ctx.run_ui(input, |_| {}).textures_delta.clear();
         let last = Rect::from_min_size(Pos2::new(1919.0, 500.0), Vec2::splat(1.0));
         // Fractions sur un même pixel, et un peu au-delà du bord : le même pixel.
         for x in [1919.0, 1919.8, 1920.6] {

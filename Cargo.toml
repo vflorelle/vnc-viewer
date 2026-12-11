@@ -6,7 +6,7 @@ description = "Visionneuse VNC (RFB) sans compte : carnet d'adresses, chiffremen
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-eframe = { version = "0.37", default-features = false, features = [
+eframe = { version = "0.38", default-features = false, features = [
     "glow",
     "default_fonts",
     "clipboard",
@@ -17,7 +17,7 @@ eframe = { version = "0.37", default-features = false, features = [
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 # Boîte d'erreur au démarrage
-rfd = "0.17"
+rfd = "0.18"
 # Langue du système
 sys-locale = "0.3"
 # Presse-papiers lu à la reprise du focus (déjà utilisé par eframe)
@@ -27,19 +27,22 @@ flate2 = "1"
 # Encodage Tight (JPEG)
 zune-jpeg = "0.5"
 # Authentification VNC (DES)
-des = "0.8"
+des = "0.9"
 # Chiffrement RA2 (RSA-AES, AES-EAX) et authentification Apple (Diffie-Hellman, AES-ECB)
-rsa = "0.9"
-aes = "0.8"
-eax = "0.5"
-sha1 = "0.10"
-sha2 = "0.10"
-md-5 = "0.10"
-rand_core = { version = "0.6", features = ["getrandom"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+aes = "0.9"
+eax = "0.6"
+sha1 = "0.11"
+sha2 = "0.11"
+md-5 = "0.11"
+# Aléa du système (clés et aléas des échanges)
+getrandom = { version = "0.4", features = ["sys_rng"] }
+# Grands entiers de Diffie-Hellman (ceux de rsa)
+crypto-bigint = { version = "0.7", features = ["alloc"] }
 
 [target.'cfg(windows)'.dependencies]
 # Touches spéciales (Windows, Alt+Tab…) envoyées au serveur, mots de passe chiffrés (DPAPI), sonnerie
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",
     "Win32_System_Diagnostics_Debug",
